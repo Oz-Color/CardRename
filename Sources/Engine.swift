@@ -48,6 +48,12 @@ final class Engine: NSObject, ObservableObject, UNUserNotificationCenterDelegate
     @Published private(set) var recent: [RenameEntry] = []
     @Published private(set) var mountedNames = Set<String>()
     @Published private(set) var busy = false
+    /// Cards being read, renamed or ejected, and what is happening, shown in the panel.
+    @Published private(set) var working = Set<String>()
+    @Published private(set) var activity: String?
+    /// Scanned cards of the panel rows, and the camera letter chosen there for a card without reel ID.
+    @Published private(set) var previewPlans: [String: Plan] = [:]
+    @Published private(set) var chosenLetters: [String: String] = [:]
 
     /// CARDRENAME_LOG overrides it, as in rename_card.sh.
     nonisolated static let logURL = ProcessInfo.processInfo.environment["CARDRENAME_LOG"].map { URL(fileURLWithPath: $0) }
@@ -65,7 +71,7 @@ final class Engine: NSObject, ObservableObject, UNUserNotificationCenterDelegate
     func showDemo(_ entries: [RenameEntry]) {
         recent = entries
         mountedNames = Set(entries.map(\.new) + ["UNTITLED"])
-        suggestedNames = ["UNTITLED": "A002_K7P3"]
+        suggestedNames = ["UNTITLED": "A002_RQWZ"]
     }
     #endif
 
@@ -82,12 +88,13 @@ final class Engine: NSObject, ObservableObject, UNUserNotificationCenterDelegate
         // A new scheme, next labroll or Cam ID changes the suggested names.
         let labroll = LabrollStore.shared
         labroll.$cardScheme.map { _ in () }.merge(with: labroll.$nextLabroll.map { _ in () }, labroll.$camID.map { _ in () },
-                                                  labroll.$cameraReels.map { _ in () })
-            .dropFirst(4)
+                                                  labroll.$cameraReels.map { _ in () }, labroll.$cameraTypes.map { _ in () })
+            .dropFirst(5)
             .debounce(for: .milliseconds(400), scheduler: RunLoop.main)
             .sink { [weak self] in self?.refreshPreviews(again: true) }
             .store(in: &watchers)
         loadLog()
+        loadOpenAtLogin()
         refreshMounted()
         setUpNotifications()
 
@@ -125,7 +132,8 @@ final class Engine: NSObject, ObservableObject, UNUserNotificationCenterDelegate
     /// The name in the card's panel row (suggested or edited); without one, the usual dialog.
     func rename(_ card: String) async {
         let name = shownName(card).trimmingCharacters(in: .whitespaces)
-        await process(URL(fileURLWithPath: "/Volumes/\(card)"), auto: false, name: name.isEmpty ? nil : name)
+        await process(URL(fileURLWithPath: "/Volumes/\(card)"), auto: false, name: name.isEmpty ? nil : name,
+                      letter: chosenLetters[card])
     }
 
     func shownName(_ card: String) -> String { editedNames[card] ?? suggestedNames[card] ?? "" }
@@ -137,12 +145,16 @@ final class Engine: NSObject, ObservableObject, UNUserNotificationCenterDelegate
             self[keyPath: dict] = self[keyPath: dict].filter { cards.contains($0.key) }
         }
         editedNames = editedNames.filter { cards.contains($0.key) }
+        previewPlans = previewPlans.filter { cards.contains($0.key) }
+        chosenLetters = chosenLetters.filter { cards.contains($0.key) }
         for card in cards where (again || suggestedNames[card] == nil && cardNotes[card] == nil) && !previewing.contains(card) {
             previewing.insert(card)
             Task {
                 let plan = await plan(URL(fileURLWithPath: "/Volumes/\(card)"))
                 previewing.remove(card)
-                guard defaultNamedCards.contains(card), let plan else { return }
+                guard defaultNamedCards.contains(card), var plan else { return }
+                if let letter = chosenLetters[card], case .noReel = plan.proposal { plan = named(plan, letter: letter) }
+                previewPlans[card] = plan
                 switch plan.proposal {
                 case .reel, .noReel: suggestedNames[card] = plan.name; cardNotes[card] = nil
                 case .multipleReels(let reels): cardNotes[card] = "More than one reel ID: \(reels.joined(separator: " ")). Not renamed."
@@ -159,10 +171,14 @@ final class Engine: NSObject, ObservableObject, UNUserNotificationCenterDelegate
         let maxLength: Int
         let proposal: CardScan.Proposal
         let isCard: Bool
-        let name: String   // reel or labroll name from the card scheme, "" when nothing to rename
-        let labrollCard: (labroll: String, camera: String)?   // card without reel ID named after its labroll
-        var letter = ""      // camera letter most clips carry, "" when none
-        var clips: [Int] = []   // clip numbers of that camera on the card
+        let camera: String        // camera found on the card (GOPRO, FX3, CARD...)
+        let oldestClip: Date?
+        let random: String        // drawn once, so the name shown is the name given
+        let detectedLetter: String   // camera letter most clips carry, "" when none
+        let clips: [Int]          // clip numbers of that camera on the card
+        var letter = ""           // camera letter used: detected, or chosen for a card without reel ID
+        var name = ""             // from the card scheme, "" when nothing to rename
+        var labrollCard: (labroll: String, camera: String)?   // card without reel ID named after its reel
     }
 
     private func plan(_ volume: URL) async -> Plan? {
@@ -182,49 +198,61 @@ final class Engine: NSObject, ObservableObject, UNUserNotificationCenterDelegate
                 camera = CardScan.cameraTag(root: volume, files: files)
                 if needsClipDate { oldestClip = files.compactMap(Labroll.recordingDate).min() }
                 let names = files.map(\.lastPathComponent)
-                letter = CardScan.dominantCameraLetter(in: names).map(String.init) ?? ""
+                letter = CardScan.dominantCameraLetter(in: names) ?? ""
                 clips = CardScan.clipNumbers(in: names, letter: letter)
             default:
                 break
             }
             return (proposal == .unreadable || CardScan.looksLikeCard(volume), proposal, camera, oldestClip, letter, clips)
         }.value
+        let plan = Plan(info: info, maxLength: maxLength, proposal: proposal, isCard: isCard, camera: camera,
+                        oldestClip: oldestClip, random: NameScheme.randomCharacters(), detectedLetter: letter, clips: clips)
+        return named(plan, letter: letter)
+    }
 
-        var name = ""
-        var labrollCard: (labroll: String, camera: String)?
-        switch proposal {
+    /// The card's name with camera `letter` (the detected one, or one chosen for a card without reel ID).
+    func named(_ scanned: Plan, letter: String) -> Plan {
+        var plan = scanned
+        plan.letter = letter
+        plan.name = ""
+        plan.labrollCard = nil
+        let store = LabrollStore.shared
+        let scheme = store.cardScheme
+        func type(_ letter: String) -> String { letter.isEmpty ? "" : store.cameraType(letter).trimmingCharacters(in: .whitespaces) }
+        switch plan.proposal {
         case .reel(let reel):
-            // The card scheme with the reel ID as labroll: D902, D902_261103... No camera when only
-            // the generic CARD was found (ARRI, RED, Blackmagic cards).
-            let values = NameScheme.Values(labroll: reel, date: oldestClip ?? Date(), cam: camera == "CARD" ? "" : camera,
-                                           random: NameScheme.randomCharacters(), letter: letter)
-            name = scheme.cardName(values, maxLength: maxLength)
+            // The card scheme with the reel ID as labroll: D902, D902_261103... No camera when only the
+            // generic CARD was found (ARRI, RED...). {type}: the type given to the reel's camera letter.
+            let reelLetter = CardScan.reelNumber(reel)?.letter ?? letter
+            let values = NameScheme.Values(labroll: reel, date: plan.oldestClip ?? Date(),
+                                           cam: plan.camera == "CARD" ? "" : plan.camera,
+                                           random: plan.random, type: type(reelLetter), letter: letter)
+            plan.name = scheme.cardName(values, maxLength: plan.maxLength)
         case .noReel(let suggestion):
-            // A001_GOPRO: same labroll as the clips will get in the Labroll window. Clips carrying a
-            // camera letter (CAM_E_0013: camera E, clip 13) take camera E's next reel (E004) instead of the next labroll.
-            // MODEL_YYMMDD only when the next labroll field is empty.
-            name = suggestion
-            let labroll = letter.isEmpty ? LabrollStore.shared.nextLabroll.trimmingCharacters(in: .whitespaces)
-                : LabrollStore.shared.nextReel(for: letter)
+            // A001_GOPRO: same reel as the clips will get in the Clip renamer. With a camera letter
+            // (CAM_E_0013: camera E, clip 13, or chosen) the camera's next reel (E004) instead of the
+            // next reel field. MODEL_YYMMDD only when that field is empty.
+            plan.name = suggestion
+            let labroll = letter.isEmpty ? store.nextLabroll.trimmingCharacters(in: .whitespaces) : store.nextReel(for: letter)
             if !labroll.isEmpty || scheme.uses("letter") {
-                let camID = LabrollStore.shared.camID.trimmingCharacters(in: .whitespaces)
-                let card = (labroll: labroll, camera: camID.isEmpty ? camera : camID)
-                let values = NameScheme.Values(labroll: card.labroll, date: oldestClip ?? Date(), cam: card.camera,
-                                               random: NameScheme.randomCharacters(), letter: letter)
-                name = scheme.cardName(values, maxLength: maxLength)
-                // Only a card named after the labroll takes it from the counter ({letter} CAM doesn't).
-                if scheme.uses("labroll") && !labroll.isEmpty { labrollCard = card }
+                let camID = store.camID.trimmingCharacters(in: .whitespaces)
+                let card = (labroll: labroll, camera: camID.isEmpty ? plan.camera : camID)
+                let values = NameScheme.Values(labroll: card.labroll, date: plan.oldestClip ?? Date(), cam: card.camera,
+                                               random: plan.random, type: type(letter), letter: letter)
+                plan.name = scheme.cardName(values, maxLength: plan.maxLength)
+                // Only a card named after the reel takes it from the counter ({letter} CAM doesn't).
+                if scheme.uses("labroll") && !labroll.isEmpty { plan.labrollCard = card }
             }
         default:
             break
         }
-        return Plan(info: info, maxLength: maxLength, proposal: proposal, isCard: isCard, name: name, labrollCard: labrollCard,
-                    letter: letter, clips: clips)
+        return plan
     }
 
     /// `auto`: started by a mount, stay silent unless a card is renamed or something is wrong.
-    /// `name`: the name shown in the panel, used as is (no dialog).
-    func process(_ volume: URL, auto: Bool, name: String? = nil) async {
+    /// `name`: the name shown in the panel, used as is (no dialog). `letter`: camera letter chosen in
+    /// the panel for a card without reel ID ("" for none).
+    func process(_ volume: URL, auto: Bool, name: String? = nil, letter: String? = nil) async {
         let path = volume.path
         let current = volume.lastPathComponent
         guard path.hasPrefix("/Volumes/"),
@@ -235,14 +263,20 @@ final class Engine: NSObject, ObservableObject, UNUserNotificationCenterDelegate
         if auto && ignoredUUIDs().contains(uuid) { return }   // renaming was undone on this card
 
         inProgress.insert(path)
-        defer { inProgress.remove(path) }
+        working.insert(current)
+        activity = "Reading \(current)…"
+        defer {
+            inProgress.remove(path)
+            working.remove(current)
+            if working.isEmpty { activity = nil }
+        }
 
         busy = true
         let found = await plan(volume)
         busy = false
-        guard let plan = found else { return }
+        guard var plan = found else { return }
+        if let letter, case .noReel = plan.proposal, letter != plan.letter { plan = named(plan, letter: letter) }
         let info = plan.info, maxLength = plan.maxLength
-        let labrollCard = plan.labrollCard
 
         if auto && !plan.isCard { return }   // a USB stick or a disk image, not a camera card
 
@@ -253,7 +287,7 @@ final class Engine: NSObject, ObservableObject, UNUserNotificationCenterDelegate
         if warnGaps, !gapLetter.isEmpty {
             let lines = CardScan.gaps(letter: gapLetter, reel: reel?.number,
                                       nextReel: LabrollStore.shared.cameraReels[gapLetter],
-                                      clips: gapLetter == plan.letter ? plan.clips : [],
+                                      clips: gapLetter == plan.detectedLetter ? plan.clips : [],
                                       lastClip: LabrollStore.shared.cameraClips[gapLetter])
             if !lines.isEmpty { GapWarning.show(card: current, letter: gapLetter, lines: lines) }
         }
@@ -277,13 +311,16 @@ final class Engine: NSObject, ObservableObject, UNUserNotificationCenterDelegate
             if let name {
                 newName = CardScan.cleanName(name, maxLength: maxLength)
             } else if askWhenNoReel {
-                guard let answer = askName(current: current, suggestion: plan.name, maxLength: maxLength) else { return }
-                newName = CardScan.cleanName(answer, maxLength: maxLength)
+                // No reel ID: the dialog also asks which camera it is, and its name follows the choice.
+                guard let answer = askName(current: current, plan: plan) else { return }
+                plan = answer.plan
+                newName = CardScan.cleanName(answer.name, maxLength: maxLength)
             } else {
                 newName = plan.name
             }
         }
 
+        let labrollCard = plan.labrollCard
         if newName.isEmpty { alert("Empty name", "Nothing renamed on \(current)."); return }
         if newName == current { return }
 
@@ -295,6 +332,7 @@ final class Engine: NSObject, ObservableObject, UNUserNotificationCenterDelegate
                           button: "Rename anyway") else { return }
         }
 
+        activity = "Renaming \(current) to \(newName)…"
         let result = await diskutilRename(info.device, to: newName)
         guard result.ok else {
             alert("Rename failed for \(current)", result.output)
@@ -308,12 +346,12 @@ final class Engine: NSObject, ObservableObject, UNUserNotificationCenterDelegate
         // The camera's counters go on from this card: next reel, last clip.
         let labrolls = LabrollStore.shared
         if let reel { labrolls.reelUsed(reel.letter, reel.number) }
-        if reel == nil, !plan.letter.isEmpty, let last = plan.clips.last {
-            labrolls.cameraClips[plan.letter] = max(labrolls.cameraClips[plan.letter] ?? 0, last)
+        if reel == nil, !plan.detectedLetter.isEmpty, let last = plan.clips.last {
+            labrolls.cameraClips[plan.detectedLetter] = max(labrolls.cameraClips[plan.detectedLetter] ?? 0, last)
         }
 
         if var card = labrollCard {
-            // Name edited in the dialog (B004_X7K2): its labroll is used, and the counter goes on from it.
+            // Name edited in the dialog (B004_RQWZ): its labroll is used, and the counter goes on from it.
             if !newName.hasPrefix(card.labroll), let typed = Labroll.leading(newName) { card.labroll = typed.uppercased() }
             if !plan.letter.isEmpty, let used = CardScan.reelNumber(card.labroll) {
                 labrolls.reelUsed(used.letter, used.number)   // E004 -> camera E's next reel is E005
@@ -327,6 +365,7 @@ final class Engine: NSObject, ObservableObject, UNUserNotificationCenterDelegate
         }
 
         guard ejectAfterRename else { notifyRenamed(entry); return }
+        activity = "Ejecting \(newName)…"
         let eject = await diskutil(["eject", Self.wholeDisk(info.device)])
         if eject.ok {
             notify("Card renamed \(newName) and ejected", "Please remove it and insert it again.")
@@ -418,15 +457,33 @@ final class Engine: NSObject, ObservableObject, UNUserNotificationCenterDelegate
 
     // MARK: - Settings
 
-    var openAtLogin: Bool { SMAppService.mainApp.status == .enabled }
+    /// Asked of macOS once, off the main thread: SMAppService calls wait on a system service, which
+    /// can take seconds just after login. Asked from the panel's drawing, that froze the first clicks.
+    @Published private(set) var openAtLogin = false
+
+    private func loadOpenAtLogin() {
+        Task.detached {
+            let on = SMAppService.mainApp.status == .enabled
+            // Registered again from this copy: it may point at another one (a moved app, an old build).
+            // Only from /Applications, so a build run from the project folder doesn't take the login item.
+            if on, Bundle.main.bundlePath.hasPrefix("/Applications/") { try? SMAppService.mainApp.register() }
+            await MainActor.run { self.openAtLogin = on }
+        }
+    }
 
     func setOpenAtLogin(_ on: Bool) {
-        do {
-            if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
-        } catch {
-            alert("Open at login", "macOS refused: \(error.localizedDescription)\nMove Card Rename to /Applications and try again.")
+        openAtLogin = on
+        Task.detached {
+            do {
+                if on { try SMAppService.mainApp.register() } else { try await SMAppService.mainApp.unregister() }
+            } catch {
+                let message = error.localizedDescription
+                await MainActor.run {
+                    self.openAtLogin = !on
+                    self.alert("Open at login", "macOS refused: \(message)\nMove Card Rename to /Applications and try again.")
+                }
+            }
         }
-        objectWillChange.send()
     }
 
     func openLog() {
@@ -463,18 +520,59 @@ final class Engine: NSObject, ObservableObject, UNUserNotificationCenterDelegate
         }.value
     }
 
-    private func askName(current: String, suggestion: String, maxLength: Int) -> String? {
+    /// Name dialog for a card without reel ID, with its camera letter: changing the letter refills
+    /// the name (that camera's next reel and type). Returns the name typed and the plan for the letter.
+    private func askName(current: String, plan: Plan) -> (name: String, plan: Plan)? {
         let alert = NSAlert()
         alert.messageText = "No reel ID in the clip names on \(current)"
-        alert.informativeText = "Name for this card (max \(maxLength) characters):"
-        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 24))
-        field.stringValue = suggestion
-        alert.accessoryView = field
+        alert.informativeText = "Camera, and name for this card (max \(plan.maxLength) characters):"
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+        field.stringValue = plan.name
+        let popup = NSPopUpButton(frame: NSRect(x: 0, y: 30, width: 260, height: 26))
+        for (title, letter) in letterChoices() {
+            popup.addItem(withTitle: title)
+            popup.lastItem?.representedObject = letter
+        }
+        popup.selectItem(at: max(0, popup.indexOfItem(withRepresentedObject: plan.letter)))
+        var chosen = plan
+        let chooser = LetterChooser { [unowned self] letter in
+            chosen = self.named(plan, letter: letter)
+            field.stringValue = chosen.name
+        }
+        popup.target = chooser
+        popup.action = #selector(LetterChooser.changed(_:))
+        let box = NSView(frame: NSRect(x: 0, y: 0, width: 260, height: 58))
+        box.addSubview(popup)
+        box.addSubview(field)
+        alert.accessoryView = box
         alert.addButton(withTitle: "Rename")
         alert.addButton(withTitle: "Skip")
         NSApp.activate(ignoringOtherApps: true)
         alert.window.initialFirstResponder = field
-        return alert.runModal() == .alertFirstButtonReturn ? field.stringValue : nil
+        let rename = alert.runModal() == .alertFirstButtonReturn
+        return withExtendedLifetime(chooser) { rename ? (field.stringValue, chosen) : nil }
+    }
+
+    /// "No camera letter", then A to Z, with the next reel and type of the cameras already set up.
+    func letterChoices() -> [(title: String, letter: String)] {
+        let store = LabrollStore.shared
+        // A to Z, then two-letter cameras (AA, AB...) already set up.
+        let letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ".map(String.init) + store.cameraReels.keys.filter { $0.count == 2 }.sorted()
+        return [("No camera letter", "")] + letters.map { letter in
+            guard store.cameraReels[letter] != nil else { return ("Camera \(letter)", letter) }
+            let type = store.cameraType(letter).isEmpty ? "" : " · \(store.cameraType(letter))"
+            return ("Camera \(letter): next \(store.nextReel(for: letter))\(type)", letter)
+        }
+    }
+
+    /// Panel: camera letter picked for a card without reel ID; its name follows.
+    func choose(_ letter: String, for card: String) {
+        guard let plan = previewPlans[card] else { return }
+        chosenLetters[card] = letter
+        editedNames[card] = nil
+        let renamed = named(plan, letter: letter)
+        previewPlans[card] = renamed
+        suggestedNames[card] = renamed.name
     }
 
     private func confirm(_ title: String, _ text: String, button: String) -> Bool {

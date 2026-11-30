@@ -140,7 +140,7 @@ enum Labroll {
         return "\(prefix)\(String(format: "%03d", number + 1))"
     }
 
-    /// Labroll at the start of a card name: A003 in A003_X7K2, nil for GOPRO_1.
+    /// Labroll at the start of a card name: A003 in A003_RQWZ, nil for GOPRO_1.
     static func leading(_ name: String) -> String? {
         (try? Regex("^[A-Za-z]+[0-9]+").prefixMatch(in: name)).flatMap { $0.map { String(name[$0.range]) } }
     }

@@ -37,8 +37,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @MainActor func applicationDidFinishLaunching(_ notification: Notification) {
         let engine = Engine.shared
-        // Login item registered again from this copy: it may point at another one (a moved app, an old build).
-        if SMAppService.mainApp.status == .enabled { try? SMAppService.mainApp.register() }
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         statusItem.autosaveName = "CardRename"
@@ -252,12 +250,27 @@ struct PanelView: View {
                                 Text(note).font(.caption).foregroundStyle(.secondary)
                                     .fixedSize(horizontal: false, vertical: true)
                             } else {
+                                // No reel ID: which camera it is, so it takes that camera's next reel and type.
+                                if let plan = engine.previewPlans[card], case .noReel = plan.proposal {
+                                    Picker("Camera", selection: Binding(get: { plan.letter },
+                                                                        set: { engine.choose($0, for: card) })) {
+                                        ForEach(engine.letterChoices(), id: \.letter) { choice in
+                                            Text(choice.title).tag(choice.letter)
+                                        }
+                                    }
+                                    .disabled(engine.working.contains(card))
+                                }
                                 HStack {
                                     TextField("New name", text: Binding(get: { engine.shownName(card) },
                                                                         set: { engine.editedNames[card] = $0 }))
-                                    Button("Rename now") { Task { await engine.rename(card) } }
-                                        .buttonStyle(.borderedProminent)
-                                        .disabled(engine.busy || engine.shownName(card).isEmpty)
+                                    if engine.working.contains(card) {
+                                        ProgressView().controlSize(.small)
+                                        Text("Renaming…").foregroundStyle(.secondary)
+                                    } else {
+                                        Button("Rename now") { Task { await engine.rename(card) } }
+                                            .buttonStyle(.borderedProminent)
+                                            .disabled(engine.shownName(card).isEmpty)
+                                    }
                                 }
                             }
                         }
@@ -269,8 +282,17 @@ struct PanelView: View {
                 .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.accentColor.opacity(0.5)))
             }
 
+            // A rename runs in the background: what it is doing, until it is done.
+            if let activity = engine.activity {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text(activity).font(.callout).lineLimit(1).truncationMode(.middle)
+                }
+            }
+
             HStack {
-                Button("Rename all cards now") { Task { await engine.renameNow() } }
+                Button(engine.working.isEmpty ? "Rename all cards now" : "Renaming…") { Task { await engine.renameNow() } }
+                    .disabled(!engine.working.isEmpty)
                 Spacer()
                 Button("Clip renamer…") { LabrollStore.shared.openWindow?() }
                     .help("Rename the clips of a card A001C001_YYYYMMDD_CAMID, copied or in place")
@@ -311,8 +333,7 @@ struct PanelView: View {
                 .padding(.top, 6)
             } label: {
                 HStack {
-                    Text("Recent renames")
-                    Spacer()
+                    FoldTitle(title: "Recent renames", isOpen: $engine.recentOpen)
                     if !engine.recent.isEmpty {
                         Button("Clear") { engine.clearRecent() }
                             .controlSize(.small)
@@ -323,7 +344,7 @@ struct PanelView: View {
 
             Divider()
 
-            DisclosureGroup("Settings", isExpanded: $engine.settingsOpen) {
+            DisclosureGroup(isExpanded: $engine.settingsOpen) {
                 VStack(alignment: .leading, spacing: 8) {
                     CameraReelsSettings(store: .shared)
                     HStack(spacing: 4) {
@@ -362,6 +383,8 @@ struct PanelView: View {
                     }
                 }
                 .padding(.top, 6)
+            } label: {
+                FoldTitle(title: "Settings", isOpen: $engine.settingsOpen)
             }
 
             Divider()
@@ -401,7 +424,7 @@ struct CameraReelsSettings: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 4) {
                 Text("Next reel per camera").bold()
-                InfoButton("Cards without reel ID whose clips carry a camera letter (CAM_E_0013, A_CAM_0001…) take that camera's next reel instead of the Clip renamer's next reel, and the counter moves on. Cards with a reel ID (A005C001…) move their camera's counter on too. A camera is added the first time one of its cards is renamed, or by hand here.")
+                InfoButton("Cards without reel ID whose clips carry a camera letter (CAM_E_0013, A_CAM_0001…) take that camera's next reel instead of the Clip renamer's next reel, and the counter moves on. Cards with a reel ID (A005C001…) move their camera's counter on too. The camera type (FX6, VENICE…) goes into card names with the Camera type token. A camera is added the first time one of its cards is renamed, or by hand here. For a card without reel ID or letter, pick the camera in the panel or the name dialog.")
             }
             if store.cameraReels.isEmpty {
                 Text("None yet: added when a card with a camera letter is renamed.")
@@ -409,12 +432,15 @@ struct CameraReelsSettings: View {
             }
             ForEach(store.cameraReels.keys.sorted(), id: \.self) { letter in
                 HStack {
-                    Text("Camera \(letter)").frame(width: 70, alignment: .leading)
+                    Text(letter).bold().frame(width: 24, alignment: .leading)
+                    TextField("Camera type", text: Binding(get: { store.cameraType(letter) },
+                                                           set: { store.cameraTypes[letter] = $0.isEmpty ? nil : $0.uppercased() }))
+                        .frame(width: 96)
                     TextField("1", value: Binding(get: { store.cameraReels[letter] ?? 1 },
                                                   set: { store.cameraReels[letter] = max(1, $0) }),
                               format: .number)
-                        .frame(width: 50)
-                    Text("next \(store.nextReel(for: letter))").foregroundStyle(.secondary)
+                        .frame(width: 44)
+                    Text(store.nextReel(for: letter)).foregroundStyle(.secondary)
                     Spacer()
                     Button { store.removeCamera(letter) } label: { Image(systemName: "minus.circle") }
                         .buttonStyle(.borderless)
@@ -422,13 +448,14 @@ struct CameraReelsSettings: View {
                 }
             }
             HStack {
-                TextField("Letter", text: $store.newCameraLetter)
+                TextField("A or AA", text: $store.newCameraLetter)
                     .frame(width: 70)
                     .onSubmit { store.addCamera() }
                 Button("Add camera") { store.addCamera() }
                     .disabled(store.newCameraLetter.trimmingCharacters(in: .whitespaces).isEmpty)
             }
             .controlSize(.small)
+            .padding(.top, 6)
         }
         .padding(8)
         .background(RoundedRectangle(cornerRadius: 6).fill(Color.secondary.opacity(0.08)))
@@ -440,10 +467,15 @@ struct CameraReelsSettings: View {
 final class MenuPanel: NSPanel {
     private var monitors: [Any] = []
     private weak var button: NSStatusBarButton?
+    private var openedAt = Date.distantPast
 
     init() {
-        super.init(contentRect: NSRect(x: 0, y: 0, width: 340, height: 300), styleMask: [.borderless],
+        // Non-activating, and never hidden when the app isn't active: just after launch macOS doesn't let
+        // the app come forward for a while, and a panel that hides on deactivate stayed invisible.
+        super.init(contentRect: NSRect(x: 0, y: 0, width: 340, height: 300), styleMask: [.borderless, .nonactivatingPanel],
                    backing: .buffered, defer: false)
+        hidesOnDeactivate = false
+        becomesKeyOnlyIfNeeded = true
         isOpaque = false
         backgroundColor = .clear
         hasShadow = true
@@ -460,9 +492,17 @@ final class MenuPanel: NSPanel {
         let background = NSVisualEffectView()
         background.material = .menu
         background.state = .active
-        background.wantsLayer = true
-        background.layer?.cornerRadius = 10
-        background.layer?.masksToBounds = true
+        // A mask image, not a layer corner radius: the blur ignores the layer's clip and drew its square
+        // corners behind the round ones.
+        let radius: CGFloat = 10
+        let mask = NSImage(size: NSSize(width: radius * 2 + 1, height: radius * 2 + 1), flipped: false) { rect in
+            NSColor.black.setFill()
+            NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
+            return true
+        }
+        mask.capInsets = NSEdgeInsets(top: radius, left: radius, bottom: radius, right: radius)
+        mask.resizingMode = .stretch
+        background.maskImage = mask
         view.frame = background.bounds
         view.autoresizingMask = [.width, .height]
         background.addSubview(view)
@@ -471,17 +511,30 @@ final class MenuPanel: NSPanel {
 
     func show(below button: NSStatusBarButton, size: CGSize) {
         self.button = button
-        guard let buttonWindow = button.window else { return }
-        let anchor = buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
-        let screen = buttonWindow.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? .zero
+        // Under the icon. A menu bar manager (Ice) can keep the icon off-screen for a while after launch,
+        // or show it in its own bar: then under the click, at the top of the screen it happened on.
+        var anchor = button.window.map { $0.convertToScreen(button.convert(button.bounds, to: nil)) } ?? .zero
+        var screen = NSScreen.screens.first { $0.frame.intersects(anchor) }
+        if screen == nil || anchor.isEmpty {
+            let mouse = NSEvent.mouseLocation
+            screen = NSScreen.screens.first { $0.frame.contains(mouse) } ?? NSScreen.main
+            anchor = NSRect(x: mouse.x - 10, y: screen?.visibleFrame.maxY ?? mouse.y, width: 20, height: 0)
+        }
+        let visible = screen?.visibleFrame ?? .zero
         let width = size.width.rounded(.up), height = size.height.rounded(.up)
-        let x = min(max(anchor.minX, screen.minX + 6), screen.maxX - width - 6)
-        setFrame(NSRect(x: x, y: anchor.minY - 4 - height, width: width, height: height), display: true)
+        let x = min(max(anchor.minX, visible.minX + 6), visible.maxX - width - 6)
+        let top = min(anchor.minY, visible.maxY) - 4
+        setFrame(NSRect(x: x, y: max(visible.minY, top - height), width: width, height: height), display: true)
+        openedAt = Date()
         makeKeyAndOrderFront(nil)
+        makeFirstResponder(nil)   // no focus ring on the first switch
+        invalidateShadow()        // shadow follows the round corners
         button.highlight(true)
         // Click in another app, or on the desktop: close, like a menu.
         monitors.append(NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
-            self?.close()
+            // Not the click that opened it, replayed by a menu bar manager just after.
+            guard let self, Date().timeIntervalSince(self.openedAt) > 0.5 else { return }
+            self.close()
         } as Any)
         // Escape, or a click in another window of this app (not the icon, which toggles).
         monitors.append(NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown]) { [weak self] event in
@@ -508,5 +561,18 @@ final class MenuPanel: NSPanel {
         monitors = []
         button?.highlight(false)
         super.close()
+    }
+}
+
+/// Title of a fold-out section: a click anywhere on it opens or closes the section, not only the arrow.
+struct FoldTitle: View {
+    let title: String
+    @Binding var isOpen: Bool
+
+    var body: some View {
+        Text(title)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .onTapGesture { withAnimation { isOpen.toggle() } }
     }
 }

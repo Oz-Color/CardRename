@@ -64,7 +64,8 @@ make("redb/B003_0916AB.RDM/B003_B012_0916AB.RDC/B003_B012_0916AB_001.R3D")
 make("alexa35/A_0001R1AB/A_0001C001_260916_R1AB.mxf")
 check("RED reel from B camera", "redb", expect: .reel("B003"))
 check("ARRI Alexa 35 reel", "alexa35", expect: .reel("A_0001"))
-let letterCases: [(String, Character?)] = [
+let letterCases: [(String, String?)] = [
+    ("CAM_AA_0013.MXF", "AA"), ("AB_CAM_0002.MOV", "AB"), ("XDCAM_0001.MXF", nil),
     ("A001C001_260916JN.MXF", "A"), ("D902C001_260916JN.MXF", "D"), ("B003_B012_0916AB_001.R3D", "B"),
     ("C007_09161234_C001.braw", "C"), ("A_0001C001_260916_R1AB.mxf", "A"), ("E003C0001_261031_P5M025.MOV", "E"),
     ("A_CAM_0001.MP4", "A"), ("BCAM0001.MOV", "B"), ("CAM_C_0001.MOV", "C"), ("clip_D-CAM.mov", "D"),
@@ -72,9 +73,9 @@ let letterCases: [(String, Character?)] = [
     ("C0001.MP4", nil), ("GX010001.MP4", nil), ("DJI_0001.MP4", nil), ("MVI_0001.MOV", nil), ("P1000001.MOV", nil),
     ("DJI_20260914101010_0001_D.MP4", nil), ("XDCAM_0001.MXF", nil), ("WEBCAM_01.MOV", nil),
 ]
-for (name, letter) in letterCases { expectTrue("camera letter \(name) -> \(letter.map(String.init) ?? "none")", CardScan.cameraLetter(in: name) == letter) }
+for (name, letter) in letterCases { expectTrue("camera letter \(name) -> \(letter ?? "none")", CardScan.cameraLetter(in: name) == letter) }
 for name in ["CAM_A_0008.MP4", "CAM_B_0024.MP4", "CAM_C_0037.MXF", "CAM_A_0008S03.MP4"] {
-    expectTrue("Sony camera index \(name)", CardScan.cameraLetter(in: name) == name.dropFirst(4).first)
+    expectTrue("Sony camera index \(name)", CardScan.cameraLetter(in: name) == name.dropFirst(4).first.map(String.init))
 }
 expectTrue("dominant letter wins", CardScan.dominantCameraLetter(in: ["CAM_A_0008.MP4", "CAM_A_0009.MP4", "CAM_B_0024.MP4", "GX010001.MP4"]) == "A")
 expectTrue("tied letters: none", CardScan.dominantCameraLetter(in: ["CAM_A_0008.MP4", "CAM_B_0024.MP4"]) == nil)
@@ -82,6 +83,7 @@ expectTrue("no letter: none", CardScan.dominantCameraLetter(in: ["C0001.MP4", "G
 expectTrue("several reels, one camera", CardScan.dominantCameraLetter(in: ["A001C001_x.MXF", "A002C001_x.MXF", "x.XML"]) == "A")
 expectEqual("scheme: {letter} CAM on exFAT", NameScheme(template: "{letter} CAM").cardName(.init(letter: "A"), maxLength: 11), "A CAM")
 expectEqual("scheme: {letter} CAM, no letter", NameScheme(template: "{letter} CAM").cardName(.init(), maxLength: 11), "CAM")
+expectEqual("scheme: camera type, first 3", NameScheme(template: "{labroll}_{type:3}").cardName(.init(labroll: "E004", type: "VENICE"), maxLength: 11), "E004_VEN")
 expectEqual("scheme: reel and letter", NameScheme(template: "{labroll}_{letter}").cardName(.init(labroll: "D902", letter: "D"), maxLength: 11), "D902_D")
 expectTrue("spaces squeezed", CardScan.cleanName("  b   cam ", maxLength: 11) == "B CAM")
 
@@ -97,6 +99,8 @@ expectEqual("clip numbers of camera E", CardScan.clipNumbers(in: veniceNames, le
 expectEqual("clip numbers by name", ["A001C003_x.MXF", "A_0001C012_x.mxf", "B003_B012_0916AB_001.R3D",
                                      "A007_09161234_C004.braw", "CAM_E_0013S03.MP4", "A_CAM_0021.MOV", "GX010001.MP4"].map(CardScan.clipNumber(in:)),
             [3, 12, 12, 4, 13, 21, nil])
+expectTrue("two-letter camera", CardScan.reelNumber("AA004")! == ("AA", 4)
+           && CardScan.clipNumbers(in: ["CAM_AA_0013.MXF", "CAM_AA_0014.MXF", "CAM_A_0001.MXF"], letter: "AA") == [13, 14])
 expectTrue("reel number", CardScan.reelNumber("A005")! == ("A", 5) && CardScan.reelNumber("A_0001")! == ("A", 1) && CardScan.reelNumber("GOPRO") == nil)
 expectEqual("gaps: none", CardScan.gaps(letter: "A", reel: 4, nextReel: 4, clips: [1, 2, 3], lastClip: nil), [])
 expectEqual("gaps: first card of a camera", CardScan.gaps(letter: "A", reel: 7, nextReel: nil, clips: [1, 2], lastClip: nil), [])

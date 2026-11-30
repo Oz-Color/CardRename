@@ -26,7 +26,7 @@ Menu bar app that renames camera cards after the reel ID found in their clip nam
 
 **Camera letter.** The `{letter}` token of the card scheme is the camera letter found in the clip names: `CAM_A_0008` (Sony), `A001C001…`, `A_0001C001…` (Alexa 35), `B003_B012…` (RED), `C007_…` (Blackmagic), or `A_CAM` / `CAM_A` anywhere in the name. The letter most clips carry wins, so a few stray clips from another camera don't change it; with no letter, or two tied, the token is left empty. A card scheme `{letter} CAM` names cards `A CAM`, `B CAM`… (a card named without `{labroll}` doesn't use up the next labroll). Card labels keep spaces.
 
-**Next reel per camera.** Cards without reel ID whose clips carry a camera letter (`CAM_E_0013.MXF` is camera E, clip 13; `A_CAM_0001.MOV`) take that camera's next reel from **Next reel per camera** in Settings (`E004`) instead of the Clip renamer's next reel, and that counter moves on (`E005`). The number in the clip name is a clip number, never the reel. Cards with a reel ID move their camera's counter on too (after `A005`, camera A expects `A006`). Settings lists each camera with its next reel: edit the number, remove a camera, or add one by its letter. Cameras are also added the first time one of their cards is renamed.
+**Next reel per camera.** Cards without reel ID whose clips carry a camera letter (`CAM_E_0013.MXF` is camera E, clip 13; `A_CAM_0001.MOV`) take that camera's next reel from **Next reel per camera** in Settings (`E004`) instead of the Clip renamer's next reel, and that counter moves on (`E005`). The number in the clip name is a clip number, never the reel. Cards with a reel ID move their camera's counter on too (after `A005`, camera A expects `A006`). Settings lists each camera with its type and next reel: give it a type (`FX6`, `VENICE`…), used by the **Camera type** token, edit the number, remove a camera, or add one by its letter. Cameras can have two letters (`AA`, `AB`…): `CAM_AA_0013` or `AA_CAM_0001` in clip names, reels `AA004`; reel-style names (`A001C001`) keep one letter. A card without reel ID or camera letter (GoPro, drone…) can be given a camera: pick it in its row of the panel, or in the name dialog, and the name follows (that camera's next reel and type). Cameras are also added the first time one of their cards is renamed.
 
 **Gaps.** With **Warn about gaps in reels and clips** on (Settings), a card brings up a red warning, separate from the naming dialog, with a sound and a bouncing Dock icon, when something of its camera looks missing: a reel skipped (`A003`, then `A005`), clip numbers skipped on the card (`0014`, `0016`), or, for clips numbered across cards (`CAM_E_0013`), a first clip that doesn't follow the last card of that camera. The first card of a camera sets the reference without a warning. The rename goes on behind it.
 
@@ -41,7 +41,7 @@ Only volumes named one of the **Volume names triggering Card Rename** (UNTITLED,
 ## Menu
 
 - **Rename cards automatically**: on/off switch. The icon is filled when on.
-- **Cards to rename**: each mounted card still carrying a default name, highlighted, with the name it will get (the card naming scheme, same random characters as the rename) in a field you can edit, and **Rename now**. A card that can't be renamed (more than one reel ID, no clips) says why instead.
+- **Cards to rename**: each mounted card still carrying a default name, highlighted, with the name it will get (the card naming scheme, same random characters as the rename) in a field you can edit, and **Rename now**. A card that can't be renamed (more than one reel ID, no clips) says why instead. A card without reel ID also has a **Camera** menu. While a rename runs, the row and a status line under the box say what it is doing (reading, renaming, ejecting).
 - **Rename all cards now**: rename them all, each with the name shown.
 - **Clip renamer…**: opens the Clip renamer window (below).
 - **Recent renames** (folds away): Clips (list the card in the Clip renamer) and Undo buttons while the card is mounted. **Clear** empties the list; the log keeps every rename.
@@ -89,8 +89,9 @@ Clip and card names follow two templates: clips under **Clip naming scheme** in 
 | `{date:YYYYMMDD}` | date, format picked in the **Date** menu: YYYYMMDD, YYMMDD, YYYY-MM-DD, DDMMYY, DDMMYYYY, MMDDYY | `20261102` |
 | `{cam}` | Cam ID, or the camera found on the card | `GOPRO` |
 | `{name}` | original clip name, without extension (clips only) | `GX010001` |
-| `{random:4}` | random characters (A-Z 2-9, no 0/O 1/I), against duplicate names | `X7K2` |
+| `{random:4}` | random characters (A-Z 2-9, no 0/O 1/I), against duplicate names | `RQWZ` |
 | `{letter}` | camera letter most clips on the card carry (cards only, see below) | `A` |
+| `{type}` | camera type of that letter, set in Next reel per camera (cards only) | `FX6` |
 
 Defaults: clips `{labroll}C{clip:3}_{date:YYYYMMDD}_{cam}`, cards `{labroll}_{date:YYYYMMDD}_{cam}`. Each name is a token field: drag a token chip into the name (or click it to add it at the end), drag tokens to move them, and use the arrow on a token to change it: Clip digits, date format, Random length, or only the first or last 1 to 6 characters of Reel ID, Cam ID and Name (`{cam:3}` gives `GOP`, `{cam:-3}` gives `PRO`). Text typed between tokens is kept as is. An empty token takes its separator with it (no Cam ID gives `A001C001_20261102`). The date is the day of the copy or rename, or the recording date (cards: oldest clip on the card). A live example shows the result, and card labels are shortened to fit 11 characters (FAT32, exFAT): YYYY becomes YY, then the date, camera and original name are left out, random characters kept.
 

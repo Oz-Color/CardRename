@@ -36,6 +36,7 @@ final class TemplatePiece: NSObject {
         case "name":    return "Name" + Self.cutLabel(param)
         case "random":  return "Random \(param ?? "4")"
         case "letter":  return "Camera letter"
+        case "type":    return "Camera type" + Self.cutLabel(param)
         default:        return raw
         }
     }
@@ -49,7 +50,7 @@ final class TemplatePiece: NSObject {
     /// Other forms of the token, offered in its menu.
     var choices: [(title: String, raw: String)] {
         switch token?.name {
-        case let name? where ["cam", "name", "labroll"].contains(name):
+        case let name? where ["cam", "name", "labroll", "type"].contains(name):
             return [("All characters", "{\(name)}")]
                 + (1...6).map { ("First \($0) character\($0 == 1 ? "" : "s")", "{\(name):\($0)}") }
                 + (1...6).map { ("Last \($0) character\($0 == 1 ? "" : "s")", "{\(name):-\($0)}") }
@@ -58,7 +59,7 @@ final class TemplatePiece: NSObject {
         case "date":
             return NameScheme.dateFormats.map { ("\($0)   \(NameScheme.date(Date(), format: $0))", "{date:\($0)}") }
         case "random":
-            return [2, 3, 4, 5, 6, 8].map { ("\($0) characters   \(String("X7K2R9P4".prefix($0)))", "{random:\($0)}") }
+            return [2, 3, 4, 5, 6, 8].map { ("\($0) characters   \(String("RQWZ8NKT".prefix($0)))", "{random:\($0)}") }
         default:
             return []
         }
@@ -236,8 +237,12 @@ struct SchemeEditor: View {
                     chip("Random", "{random:4}")
                 }
                 if !forClips {
-                    chip("Camera letter", "{letter}")
-                        .help("Camera letter most clips carry (CAM_A_0008, A001C001, B003_B012…): {letter} CAM gives A CAM")
+                    HStack(spacing: 6) {
+                        chip("Camera letter", "{letter}")
+                            .help("Camera letter most clips carry (CAM_A_0008, A001C001, B003_B012…): {letter} CAM gives A CAM")
+                        chip("Camera type", "{type}")
+                            .help("Type given to the camera letter in Next reel per camera (VENICE, FX3…)")
+                    }
                 }
             }
             .controlSize(.small)
@@ -277,7 +282,7 @@ struct SchemeEditor: View {
             return "GX010001.MP4  →  " + scheme.clipName(values, extension: "MP4")
         }
         var reel = values
-        (reel.labroll, reel.cam, reel.letter) = ("D902", "", "D")
+        (reel.labroll, reel.cam, reel.letter, reel.type) = ("D902", "", "D", "")
         return "FAT32, exFAT  " + scheme.cardName(values, maxLength: 11)
             + "\nAPFS         " + scheme.cardName(values, maxLength: 27)
             + "\nReel D902    " + scheme.cardName(reel, maxLength: 11)
@@ -304,6 +309,6 @@ extension LabrollStore {
     var exampleValues: NameScheme.Values {
         let cam = camID.trimmingCharacters(in: .whitespaces)
         return .init(labroll: nextLabroll, clip: 1, date: Date(), cam: cam.isEmpty ? "GOPRO" : cam,
-                     name: "GX010001", random: "X7K2R9P4", letter: "A")
+                     name: "GX010001", random: "RQWZ8NKT", type: "FX6", letter: "A")
     }
 }

@@ -50,6 +50,9 @@ final class LabrollStore: ObservableObject {
     @Published var cameraReels: [String: Int] { didSet { store.set(cameraReels, forKey: "cameraReels") } }
     /// Last clip number seen per camera letter (CAM_E_0013 numbering, which goes on across cards): gap check.
     @Published var cameraClips: [String: Int] { didSet { store.set(cameraClips, forKey: "cameraClips") } }
+    /// Camera type per letter (A: VENICE, B: FX3), for the Camera type token; none by default.
+    func cameraType(_ letter: String) -> String { cameraTypes[letter] ?? "" }
+    @Published var cameraTypes: [String: String] { didSet { store.set(cameraTypes, forKey: "cameraTypes") } }
     @Published var newCameraLetter = ""   // Settings field for adding a camera
     @Published var destination: String { didSet { store.set(destination, forKey: "labrollDestination") } }
     @Published var renameOnly: Bool { didSet { store.set(renameOnly, forKey: "labrollRenameOnly") } }
@@ -76,6 +79,7 @@ final class LabrollStore: ObservableObject {
         camID = store.string(forKey: "labrollCamID") ?? ""
         cameraReels = store.dictionary(forKey: "cameraReels") as? [String: Int] ?? [:]
         cameraClips = store.dictionary(forKey: "cameraClips") as? [String: Int] ?? [:]
+        cameraTypes = store.dictionary(forKey: "cameraTypes") as? [String: String] ?? [:]
         destination = store.string(forKey: "labrollDestination") ?? ""
         renameOnly = store.bool(forKey: "labrollRenameOnly")
         ignoreMXF = store.object(forKey: "labrollIgnoreMXF") as? Bool ?? true
@@ -115,7 +119,7 @@ final class LabrollStore: ObservableObject {
 
     /// Settings: a camera added by hand starts at reel 001.
     func addCamera() {
-        let letter = newCameraLetter.uppercased().filter { ("A"..."Z").contains(String($0)) }.prefix(1)
+        let letter = newCameraLetter.uppercased().filter { ("A"..."Z").contains(String($0)) }.prefix(2)   // A, or AA
         newCameraLetter = ""
         guard !letter.isEmpty, cameraReels[String(letter)] == nil else { return }
         cameraReels[String(letter)] = 1
@@ -124,6 +128,7 @@ final class LabrollStore: ObservableObject {
     func removeCamera(_ letter: String) {
         cameraReels[letter] = nil
         cameraClips[letter] = nil
+        cameraTypes[letter] = nil
     }
 
     /// List the clips under `urls` as a new roll. Without `labroll`, the next one is reserved.
@@ -378,13 +383,15 @@ struct LabrollView: View {
                 Toggle("Ignore MXF", isOn: $store.ignoreMXF)
             }
 
-            DisclosureGroup("Clip naming scheme", isExpanded: $store.namingOpen) {
+            DisclosureGroup(isExpanded: $store.namingOpen) {
                 VStack(alignment: .leading, spacing: 6) {
                     SchemeEditor(title: "Clip names", scheme: $store.clipScheme, standard: .clipDefault,
                                  forClips: true, values: store.exampleValues,
                                  info: "Random characters are drawn once per clip. Cards follow their own scheme: Card naming, in the Card Rename panel under Settings.")
                 }
                 .padding(.top, 6)
+            } label: {
+                FoldTitle(title: "Clip naming scheme", isOpen: $store.namingOpen)
             }
             .disabled(store.running)
 

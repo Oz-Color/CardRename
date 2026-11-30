@@ -55,6 +55,8 @@ if [ "${1:-}" = "install" ]; then
   for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -x CardRename >/dev/null || break; sleep 0.5; done
   /bin/rm -rf "/Applications/Card Rename.app"
   /usr/bin/ditto "$APP" "/Applications/Card Rename.app"
+  # Forget the build copy, so Spotlight and the login item open the one in /Applications.
+  /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u "$APP" 2>/dev/null || true
   open "/Applications/Card Rename.app"
   echo "Installed in /Applications"
 fi

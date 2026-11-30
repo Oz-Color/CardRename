@@ -96,16 +96,19 @@ enum CardScan {
         try! Regex("^([A-Z])[0-9]{3}C[0-9]{3,4}"),            // A001C001 (Sony, ARRI, Canon, Ronin)
         try! Regex("^([A-Z])_[0-9]{4}C[0-9]{3}"),             // A_0001C001 (ARRI Alexa 35)
         try! Regex("^([A-Z])[0-9]{3}_"),                      // A003_C001 (RED), A007_0916... (Blackmagic)
+        // Two letters (AA) only with a separator, so XDCAM or WEBCAM never read as camera XD or EB.
+        try! Regex("(?:^|[^A-Z0-9])([A-Z]{2})[ _-]CAM(?:[^A-Z]|$)"),  // AA_CAM_0001
+        try! Regex("(?:^|[^A-Z0-9])CAM(?:ERA)?[ _-]([A-Z]{2})(?:[^A-Z]|$)"),  // CAM_AA_0013
         try! Regex("(?:^|[^A-Z0-9])([A-Z])[ _-]?CAM(?:[^A-Z]|$)"),  // A_CAM_0001, ACAM001, CLIP-B-CAM
         try! Regex("(?:^|[^A-Z0-9])CAM(?:ERA)?[ _-]?([A-Z])(?:[^A-Z]|$)"),  // CAM_A_0001, CAMERA-B, CAMC001
     ]
 
     /// Camera letter of one clip name, nil when the name carries none (GX010001, C0001, DJI_0001...).
-    static func cameraLetter(in name: String) -> Character? {
+    static func cameraLetter(in name: String) -> String? {
         let stem = (name as NSString).deletingPathExtension.uppercased()
         for pattern in letterPatterns {
-            if let match = try? pattern.firstMatch(in: stem), let letter = match.output[1].substring?.first {
-                return letter
+            if let match = try? pattern.firstMatch(in: stem), let letter = match.output[1].substring {
+                return String(letter)
             }
         }
         return nil
@@ -113,8 +116,8 @@ enum CardScan {
 
     /// The camera letter most clips carry (CAM_A_0008, CAM_A_0009, CAM_B_0024 -> A).
     /// nil when no clip has one, or when two letters tie for first place.
-    static func dominantCameraLetter(in names: [String]) -> Character? {
-        var counts: [Character: Int] = [:]
+    static func dominantCameraLetter(in names: [String]) -> String? {
+        var counts: [String: Int] = [:]
         for name in names { if let letter = cameraLetter(in: name) { counts[letter, default: 0] += 1 } }
         let ranked = counts.sorted { $0.value > $1.value }
         guard let top = ranked.first else { return nil }
@@ -129,8 +132,8 @@ enum CardScan {
         try! Regex("^[A-Z]_[0-9]{4}C([0-9]{3})"),                     // A_0001C003 (Alexa 35)
         try! Regex("^[A-Z][0-9]{3}_[A-Z]([0-9]{3})_"),                // B003_B012 (RED)
         try! Regex("^[A-Z][0-9]{3}_[0-9]{8}_C([0-9]{3})"),            // A007_09161234_C003 (Blackmagic)
-        try! Regex("(?:^|[^A-Z0-9])CAM(?:ERA)?[ _-]?[A-Z][ _-]?([0-9]{2,})"),  // CAM_E_0013 (Sony)
-        try! Regex("(?:^|[^A-Z0-9])[A-Z][ _-]?CAM[ _-]?([0-9]{2,})"),          // A_CAM_0013
+        try! Regex("(?:^|[^A-Z0-9])CAM(?:ERA)?[ _-]?[A-Z]{1,2}[ _-]?([0-9]{2,})"),  // CAM_E_0013, CAM_AA_0013 (Sony)
+        try! Regex("(?:^|[^A-Z0-9])[A-Z]{1,2}[ _-]?CAM[ _-]?([0-9]{2,})"),          // A_CAM_0013, AA_CAM_0013
     ]
 
     /// Clip number of one clip name: 3 in A001C003, 13 in CAM_E_0013. nil when none.
@@ -144,12 +147,12 @@ enum CardScan {
 
     /// Clip numbers of the clips of camera `letter` (proxies and spanned files counted once).
     static func clipNumbers(in names: [String], letter: String) -> [Int] {
-        Set(names.filter { cameraLetter(in: $0).map(String.init) == letter }.compactMap(clipNumber(in:))).sorted()
+        Set(names.filter { cameraLetter(in: $0) == letter }.compactMap(clipNumber(in:))).sorted()
     }
 
     /// Camera letter and number of a reel ID: A005 -> (A, 5), A_0001 -> (A, 1).
     static func reelNumber(_ reel: String) -> (letter: String, number: Int)? {
-        guard let match = try? Regex("^([A-Z])_?([0-9]+)$").wholeMatch(in: reel.uppercased()),
+        guard let match = try? Regex("^([A-Z]{1,2})_?([0-9]+)$").wholeMatch(in: reel.uppercased()),
               let letter = match.output[1].substring, let digits = match.output[2].substring,
               let number = Int(digits) else { return nil }
         return (String(letter), number)

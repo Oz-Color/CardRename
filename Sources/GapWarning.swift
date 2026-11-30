@@ -65,3 +65,10 @@ struct GapWarningView: View {
         .background(Color(red: 0.78, green: 0.12, blue: 0.1))
     }
 }
+
+/// Target of the camera popup in the name dialog (an NSAlert accessory needs an object to call).
+final class LetterChooser: NSObject {
+    let onChange: (String) -> Void
+    init(_ onChange: @escaping (String) -> Void) { self.onChange = onChange }
+    @objc func changed(_ popup: NSPopUpButton) { onChange(popup.selectedItem?.representedObject as? String ?? "") }
+}
