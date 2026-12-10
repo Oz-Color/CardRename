@@ -97,6 +97,10 @@ Defaults: clips `{labroll}C{clip:3}_{date:YYYYMMDD}_{cam}`, cards `{labroll}_{da
 
 **Proxies.** In the Clip renamer, turn on **Detect proxies** (under Clip naming scheme). A clip is then a proxy when its name holds one of the **Proxy names** (comma separated, default `Proxy, S03`), when it sits in a folder with one of those names or `Proxy`, `Proxies`, `Sub` (Sony), or when it is named like another clip plus a suffix and is under half its size (`A2_0002S03.MP4` next to `A2_0002.MP4`). Proxies are listed after the other clips and marked *proxy*, and take the Clip # of their clip. The **Raw/Proxy** token, shown only with detection on, writes the raw name (default `RAW`) for full-resolution clips and the proxy name (default `Proxy`) for proxies: `{labroll}C{clip:3}_{proxy}` gives `PUC002_RAW.MP4` for `A2_0002.MP4` and `PUC002_Proxy.MP4` for its proxy.
 
+<p>
+  <img src="docs/screenshots/proxies.png" width="680" alt="Clip renamer with Detect proxies on: Sony proxies listed after their clips, Raw/Proxy token">
+</p>
+
 ## Build
 
 Command Line Tools are enough, no Xcode.
