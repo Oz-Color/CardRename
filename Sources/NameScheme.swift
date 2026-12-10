@@ -5,7 +5,7 @@ import Foundation
 ///   {labroll}C{clip:3}_{date:YYYYMMDD}_{cam}   ->  A001C001_20261102_GOPRO
 ///
 /// Tokens: {labroll}, {clip:digits}, {date:format}, {cam}, {name} (original clip name),
-/// {random:count}, {type} (camera type of the letter, from Settings), {cam:3} / {cam:-3} (first or last characters, also {name} and {labroll}), {letter} (camera letter A, B... found in the clip names). An empty token takes one neighbouring separator with it, so a missing
+/// {random:count}, {type} (camera type of the letter, from Settings), {cam:3} / {cam:-3} (first or last characters, also {name} and {labroll}), {letter} (camera letter A, B... found in the clip names), {proxy} (the raw or proxy name, by the clip's kind). An empty token takes one neighbouring separator with it, so a missing
 /// Cam ID leaves no trailing "_". Anything else is kept as typed.
 struct NameScheme: Codable, Equatable, Sendable {
     enum DateSource: String, Codable, CaseIterable, Sendable { case today, recording }
@@ -16,7 +16,7 @@ struct NameScheme: Codable, Equatable, Sendable {
     static let clipDefault = NameScheme(template: "{labroll}C{clip:3}_{date:YYYYMMDD}_{cam}")
     static let cardDefault = NameScheme(template: "{labroll}_{date:YYYYMMDD}_{cam}")
 
-    static let fields: Set<String> = ["labroll", "clip", "date", "cam", "name", "random", "letter", "type"]
+    static let fields: Set<String> = ["labroll", "clip", "date", "cam", "name", "random", "letter", "type", "proxy"]
     static let dateFormats = ["YYYYMMDD", "YYMMDD", "YYYY-MM-DD", "DDMMYY", "DDMMYYYY", "MMDDYY"]
     static let separators: Set<Character> = ["_", "-", ".", " "]
 
@@ -29,6 +29,7 @@ struct NameScheme: Codable, Equatable, Sendable {
         var random = ""   // drawn once per clip or card, cut to the token's length
         var type = ""     // camera type set for the camera letter (VENICE, FX3), cards only
         var letter = ""   // camera letter most clips carry (CAM_A_0008, B003_B012...), cards only
+        var proxy = ""    // raw or proxy name (RAW, Proxy) by the clip's kind, when proxies are detected
     }
 
     enum Token: Equatable {
@@ -109,6 +110,7 @@ struct NameScheme: Codable, Equatable, Sendable {
         case "random":  return String(v.random.prefix(min(max(Int(param ?? "") ?? 4, 1), 8)))
         case "letter":  return v.letter
         case "type":    return cut(v.type.trimmingCharacters(in: .whitespaces), param)
+        case "proxy":   return v.proxy
         default:        return ""
         }
     }

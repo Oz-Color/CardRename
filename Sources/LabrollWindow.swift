@@ -14,6 +14,9 @@ struct LabrollClip: Identifiable {
     var state = State.waiting
     var newName = ""
     var renamedInPlace = false   // done by "Rename only": Undo gives it its original name back
+    var number = 0               // Clip #: a proxy shares its clip's number
+    var position = 0             // place in shooting order, restored when proxy detection is off
+    var proxy = false
 }
 
 /// The clips of one card (or of one drop), renamed under one labroll.
@@ -25,6 +28,7 @@ struct LabrollRoll: Identifiable {
     var clips: [LabrollClip]
 
     var size: Int64 { clips.reduce(0) { $0 + $1.size } }
+    var proxies: Int { clips.filter(\.proxy).count }
     var pending: [LabrollClip] { clips.filter { $0.state != .done } }
     var canUndo: Bool { clips.contains(where: \.renamedInPlace) }
 }
@@ -57,6 +61,15 @@ final class LabrollStore: ObservableObject {
     @Published var destination: String { didSet { store.set(destination, forKey: "labrollDestination") } }
     @Published var renameOnly: Bool { didSet { store.set(renameOnly, forKey: "labrollRenameOnly") } }
     @Published var ignoreMXF: Bool { didSet { store.set(ignoreMXF, forKey: "labrollIgnoreMXF") } }
+    /// Proxies told from full-resolution clips: listed after them, sharing their Clip #, Raw/Proxy token.
+    @Published var detectProxies: Bool { didSet { store.set(detectProxies, forKey: "detectProxies"); resortProxies() } }
+    /// Words that mark a proxy clip's name or folder, comma separated.
+    @Published var proxyMarkers: String { didSet { store.set(proxyMarkers, forKey: "proxyMarkers"); resortProxies() } }
+    /// Raw/Proxy token: written for full-resolution clips and for proxies.
+    @Published var rawWord: String { didSet { store.set(rawWord, forKey: "rawWord") } }
+    @Published var proxyWord: String { didSet { store.set(proxyWord, forKey: "proxyWord") } }
+    /// Raw and proxy names for the token, nil when proxies aren't detected.
+    var proxyWords: (raw: String, proxy: String)? { detectProxies ? (rawWord, proxyWord) : nil }
     @Published var clipScheme: NameScheme { didSet { save(clipScheme, "clipScheme") } }
     @Published var cardScheme: NameScheme { didSet { save(cardScheme, "cardScheme") } }
     @Published var namingOpen: Bool { didSet { store.set(namingOpen, forKey: "labrollNamingOpen") } }
@@ -83,6 +96,10 @@ final class LabrollStore: ObservableObject {
         destination = store.string(forKey: "labrollDestination") ?? ""
         renameOnly = store.bool(forKey: "labrollRenameOnly")
         ignoreMXF = store.object(forKey: "labrollIgnoreMXF") as? Bool ?? true
+        detectProxies = store.bool(forKey: "detectProxies")
+        proxyMarkers = store.string(forKey: "proxyMarkers") ?? "Proxy, S03"
+        rawWord = store.string(forKey: "rawWord") ?? "RAW"
+        proxyWord = store.string(forKey: "proxyWord") ?? "Proxy"
         clipScheme = Self.load("clipScheme") ?? .clipDefault
         cardScheme = Self.load("cardScheme") ?? .cardDefault
         namingOpen = store.bool(forKey: "labrollNamingOpen")
@@ -137,10 +154,10 @@ final class LabrollStore: ObservableObject {
         loading += 1
         Task.detached {
             let found = Labroll.clips(in: urls, ignoreMXF: ignoreMXF)
-            let clips = found.map { url in
+            let clips = found.enumerated().map { position, url in
                 LabrollClip(url: url, originalName: url.lastPathComponent,
                             size: Int64((try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0),
-                            recorded: Labroll.recordingDate(url))
+                            recorded: Labroll.recordingDate(url), position: position)
             }
             await MainActor.run { self.added(clips, source: source, labroll: labroll, camID: camID) }
         }
@@ -155,8 +172,29 @@ final class LabrollStore: ObservableObject {
             return
         }
         rolls.append(LabrollRoll(labroll: labroll ?? reserveLabroll(), camID: camID ?? self.camID,
-                                 source: source, clips: new))
+                                 source: source, clips: sortProxies(new)))
         status = "\(source): \(new.count) clips listed."
+    }
+
+    private func resortProxies() {
+        guard !running else { return }
+        for r in rolls.indices { rolls[r].clips = sortProxies(rolls[r].clips) }
+    }
+
+    /// Clips numbered in order; with proxy detection, proxies flagged and listed after the
+    /// full-resolution clips. Off, clips go back to their file order (by path).
+    private func sortProxies(_ clips: [LabrollClip]) -> [LabrollClip] {
+        guard detectProxies else {
+            var out = clips.sorted { $0.position < $1.position }
+            for i in out.indices { out[i].number = i + 1; out[i].proxy = false }
+            return out
+        }
+        let found = Labroll.proxyNumbers(
+            clips.map { ($0.url.deletingLastPathComponent().appendingPathComponent($0.originalName).path, $0.size) },
+            markers: proxyMarkers.split(separator: ",").map(String.init))
+        var out = clips
+        for i in out.indices { (out[i].number, out[i].proxy) = found[i] }
+        return out.filter { !$0.proxy } + out.filter(\.proxy)
     }
 
     func drop(_ providers: [NSItemProvider]) -> Bool {
@@ -213,15 +251,15 @@ final class LabrollStore: ObservableObject {
     /// Name the clip will get, shown before the job starts.
     func preview(_ roll: LabrollRoll, _ clip: LabrollClip) -> String {
         if !clip.newName.isEmpty { return clip.newName }
-        let index = (roll.clips.firstIndex { $0.id == clip.id } ?? 0) + 1
-        return Self.clipName(clipScheme, roll, clip, index: index, today: Date())
+        return Self.clipName(clipScheme, roll, clip, today: Date(), words: proxyWords)
     }
 
     nonisolated static func clipName(_ scheme: NameScheme, _ roll: LabrollRoll, _ clip: LabrollClip,
-                                     index: Int, today: Date) -> String {
+                                     today: Date, words: (raw: String, proxy: String)?) -> String {
         let date = scheme.dateSource == .recording ? clip.recorded ?? today : today
-        let values = NameScheme.Values(labroll: roll.labroll, clip: index, date: date, cam: roll.camID,
-                                       name: (clip.originalName as NSString).deletingPathExtension, random: clip.random)
+        let values = NameScheme.Values(labroll: roll.labroll, clip: clip.number, date: date, cam: roll.camID,
+                                       name: (clip.originalName as NSString).deletingPathExtension, random: clip.random,
+                                       proxy: words.map { clip.proxy ? $0.proxy : $0.raw } ?? "")
         return scheme.clipName(values, extension: clip.url.pathExtension)
     }
 
@@ -256,6 +294,7 @@ final class LabrollStore: ObservableObject {
         let flag = cancel
         let logURL = clipsLogURL
         let scheme = clipScheme
+        let words = proxyWords
 
         Task.detached {
             let today = Date()
@@ -264,9 +303,9 @@ final class LabrollStore: ObservableObject {
             for roll in jobs {
                 var lines: [(old: String, new: String, hash: String)] = []
                 let start = Date()
-                for (i, clip) in roll.clips.enumerated() where clip.state != .done {
+                for clip in roll.clips where clip.state != .done {
                     if flag.isSet { break }
-                    let newName = Self.clipName(scheme, roll, clip, index: i + 1, today: today)
+                    let newName = Self.clipName(scheme, roll, clip, today: today, words: words)
                     await self.update(roll.id, clip.id) { $0.state = .working; $0.newName = newName }
                     do {
                         if renameOnly {
@@ -387,7 +426,22 @@ struct LabrollView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     SchemeEditor(title: "Clip names", scheme: $store.clipScheme, standard: .clipDefault,
                                  forClips: true, values: store.exampleValues,
-                                 info: "Random characters are drawn once per clip. Cards follow their own scheme: Card naming, in the Card Rename panel under Settings.")
+                                 info: "Random characters are drawn once per clip. Cards follow their own scheme: Card naming, in the Card Rename panel under Settings.",
+                                 proxyWord: store.proxyWords?.proxy)
+                    Toggle("Detect proxies", isOn: $store.detectProxies)
+                    if store.detectProxies {
+                        HStack(spacing: 4) {
+                            Text("Proxy names")
+                            InfoButton("A clip is a proxy when its name holds one of these words (comma separated), when it sits in a folder with one of these names or Proxy, Proxies or Sub (Sony), or when it is named like another clip plus a suffix and is under half its size (A2_0002S03 next to A2_0002).\n\nProxies are listed after the other clips and take the Clip # of their clip. The Raw/Proxy token writes the raw name in full-resolution clips and the proxy name in proxies.")
+                            TextField("Proxy, S03", text: $store.proxyMarkers)
+                        }
+                        HStack(spacing: 4) {
+                            Text("Raw/Proxy token: raw")
+                            TextField("RAW", text: $store.rawWord).frame(width: 80)
+                            Text("proxy")
+                            TextField("Proxy", text: $store.proxyWord).frame(width: 80)
+                        }
+                    }
                 }
                 .padding(.top, 6)
             } label: {
@@ -465,7 +519,7 @@ struct RollView: View {
                 TextField("Reel", text: $roll.labroll).frame(width: 70)
                 TextField("Cam ID", text: $roll.camID).frame(width: 90)
                 Text(roll.source).bold()
-                Text("\(roll.clips.count) clips, \(ByteCountFormatter.string(fromByteCount: roll.size, countStyle: .file))")
+                Text("\(roll.clips.count) clips\(roll.proxies > 0 ? " (\(roll.proxies) proxies)" : ""), \(ByteCountFormatter.string(fromByteCount: roll.size, countStyle: .file))")
                     .foregroundStyle(.secondary)
                 Spacer()
                 if roll.canUndo {
@@ -490,7 +544,11 @@ struct RollView: View {
                 ForEach(roll.clips) { clip in
                     GridRow {
                         icon(clip.state)
-                        Text(clip.originalName).foregroundStyle(.secondary).fixedSize()
+                        HStack(spacing: 4) {
+                            Text(clip.originalName).foregroundStyle(.secondary)
+                            if clip.proxy { Text("proxy").font(.caption2).foregroundStyle(.orange) }
+                        }
+                        .fixedSize()
                         Text(store.preview(roll, clip)).fixedSize()
                         Text(ByteCountFormatter.string(fromByteCount: clip.size, countStyle: .file))
                             .font(.caption).foregroundStyle(.tertiary)

@@ -285,5 +285,19 @@ expectEqual("release notes", Updater.parse(Data(#"{"tag_name":"v1.11","html_url"
 expectTrue("not a release: nil", Updater.parse(Data(#"{"message":"Not Found"}"#.utf8)) == nil)
 
 try? fm.removeItem(at: base)
+// Proxies: Sony S03 suffix, Proxy folder, a smaller file that only looks similar is not one.
+let sony = Labroll.proxyNumbers([("/M4ROOT/CLIP/A2_0002.MP4", 10_000), ("/M4ROOT/CLIP/A2_0003.MP4", 18_000),
+                                  ("/M4ROOT/CLIP/A2_0002S03.MP4", 1_200), ("/M4ROOT/CLIP/A2_0003S03.MP4", 2_300)], markers: [])
+expectEqual("Sony proxies share their clip's number", sony.map(\.number), [1, 2, 1, 2])
+expectEqual("Sony proxies flagged", sony.map(\.proxy), [false, false, true, true])
+let folder = Labroll.proxyNumbers([("/card/Proxy/C001.mov", 10), ("/card/C001.mov", 100), ("/card/C002.mov", 100)], markers: ["Proxy"])
+expectEqual("Proxy folder, clip not matched by name", folder.map(\.number), [3, 1, 2])
+let similar = Labroll.proxyNumbers([("/c/C0001.MP4", 100), ("/c/C00010.MP4", 10), ("/c/C0002.MP4", 100), ("/c/C0002_B.MP4", 80)],
+                                   markers: ["Proxy", "S03"])
+expectEqual("digit suffix and same-size files are not proxies", similar.map(\.proxy), [false, false, false, false])
+var proxyScheme = NameScheme(template: "{labroll}_{proxy}_{clip:3}")
+expectEqual("proxy token", proxyScheme.render(.init(labroll: "PU", clip: 2, proxy: "Proxy")), "PU_Proxy_002")
+expectEqual("empty proxy token takes its separator", proxyScheme.render(.init(labroll: "PU", clip: 2)), "PU_002")
+
 print(failures == 0 ? "\nAll tests passed" : "\n\(failures) failed")
 exit(failures == 0 ? 0 : 1)

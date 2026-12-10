@@ -18,6 +18,7 @@ final class Updater: ObservableObject {
     @Published private(set) var available: Release?
     @Published private(set) var installing = false
     @Published private(set) var installProblem: String?
+    @Published private(set) var checkResult = ""   // shown next to "Check for updates" in Settings
     var canInstall: Bool { UpdateInstaller.canReplaceSelf }
     private var lastCheck = Date.distantPast
     private var timer: Timer?
@@ -42,7 +43,15 @@ final class Updater: ObservableObject {
         if Date().timeIntervalSince(lastCheck) > 3600 { Task { await check() } }
     }
 
-    func check() async {
+    /// "Check for updates" in Settings or the app menu: says the outcome, even when up to date.
+    func checkNow() async {
+        checkResult = "Checking…"
+        checkResult = await check() ? (available.map { "\($0.version) available" } ?? "Up to date (\(current))")
+            : "GitHub couldn't be reached"
+    }
+
+    @discardableResult
+    func check() async -> Bool {
         lastCheck = Date()
         var request = URLRequest(url: Self.latestRelease)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
@@ -50,9 +59,10 @@ final class Updater: ObservableObject {
         // Offline, rate-limited or no release yet: try again at the next check.
         guard let (data, response) = try? await URLSession.shared.data(for: request),
               (response as? HTTPURLResponse)?.statusCode == 200,
-              let release = Self.parse(data) else { return }
+              let release = Self.parse(data) else { return false }
         available = Self.isNewer(release.version, than: current) ? release : nil
         if let available { notifyOnce(available) }
+        return true
     }
 
     /// Description of release `version` (tag v1.11, or 1.11).

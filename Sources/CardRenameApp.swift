@@ -13,6 +13,10 @@ struct CardRenameApp: App {
             .commands {
                 CommandGroup(replacing: .appInfo) {
                     Button("About Card Rename") { About.show() }
+                    Button("Check for Updates…") {
+                        appDelegate.showSettings()
+                        Task { await Updater.shared.checkNow() }
+                    }
                 }
                 // The Settings scene alone opened an empty window: Settings are in the panel.
                 CommandGroup(replacing: .appSettings) {
@@ -380,6 +384,11 @@ struct PanelView: View {
                     HStack(spacing: 4) {
                         Toggle("Show icon in menu bar", isOn: $engine.showMenuBarIcon)
                         InfoButton("When hidden, cards are still renamed. Open the app again from Applications to show this window.")
+                    }
+                    HStack {
+                        Button("Check for updates") { Task { await updater.checkNow() } }
+                            .controlSize(.small)
+                        Text(updater.checkResult).font(.caption).foregroundStyle(.secondary)
                     }
                 }
                 .padding(.top, 6)

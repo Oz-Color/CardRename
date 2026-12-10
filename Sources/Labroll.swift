@@ -125,6 +125,39 @@ enum Labroll {
         return Date(timeIntervalSince1970: TimeInterval(seconds) - 2_082_844_800)
     }
 
+    /// Proxies among clips, from their paths (original names) and sizes. A proxy sits in a Proxy or Sub
+    /// folder, has one of `markers` in its name, or is named like another clip plus a suffix and is
+    /// under half its size (A2_0002S03 next to A2_0002). Full-resolution clips are numbered 1, 2...
+    /// in order; a proxy takes its clip's number, or one after the last when its clip isn't listed.
+    static func proxyNumbers(_ clips: [(path: String, size: Int64)], markers: [String]) -> [(number: Int, proxy: Bool)] {
+        let urls = clips.map { URL(fileURLWithPath: $0.path) }
+        let bases = urls.map { $0.deletingPathExtension().lastPathComponent.uppercased() }
+        let marks = Set(markers.map { $0.trimmingCharacters(in: .whitespaces).uppercased() }.filter { !$0.isEmpty })
+        let folders = marks.union(["PROXY", "PROXIES", "SUB"])
+
+        // Longest other name this one starts with, followed by a non-digit (C0001 is not C00010's clip).
+        let raw: [Int?] = clips.indices.map { i in
+            var best: Int?
+            for j in clips.indices where j != i && bases[i].count > bases[j].count && bases[i].hasPrefix(bases[j])
+                && clips[j].size > 2 * clips[i].size {
+                let next = bases[i][bases[i].index(bases[i].startIndex, offsetBy: bases[j].count)]
+                if !next.isNumber, best.map({ bases[$0].count < bases[j].count }) ?? true { best = j }
+            }
+            return best
+        }
+        let proxy: [Bool] = clips.indices.map { i in
+            raw[i] != nil || marks.contains { bases[i].contains($0) }
+                || urls[i].deletingLastPathComponent().pathComponents.contains { folders.contains($0.uppercased()) }
+        }
+        var numbers = Array(repeating: 0, count: clips.count)
+        var last = 0
+        for i in clips.indices where !proxy[i] { last += 1; numbers[i] = last }
+        for i in clips.indices where proxy[i] {
+            if let j = raw[i], !proxy[j] { numbers[i] = numbers[j] } else { last += 1; numbers[i] = last }
+        }
+        return clips.indices.map { (numbers[$0], proxy[$0]) }
+    }
+
     // MARK: - Names
 
     /// A001C001_20261102_GOPRO.MP4 (extension kept as on the card), with the default scheme.

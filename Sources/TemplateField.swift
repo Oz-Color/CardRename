@@ -37,6 +37,7 @@ final class TemplatePiece: NSObject {
         case "random":  return "Random \(param ?? "4")"
         case "letter":  return "Camera letter"
         case "type":    return "Camera type" + Self.cutLabel(param)
+        case "proxy":   return "Raw/Proxy"
         default:        return raw
         }
     }
@@ -213,6 +214,8 @@ struct SchemeEditor: View {
     var compact = false
     /// What this scheme is for, added to the how-to in the (i) icon.
     var info = ""
+    /// Proxy detection on: the Raw/Proxy chip, and a proxy example with this name.
+    var proxyWord: String? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -235,6 +238,10 @@ struct SchemeEditor: View {
                     chip("Cam ID", "{cam}")
                     if forClips { chip("Original name", "{name}") }
                     chip("Random", "{random:4}")
+                    if forClips, proxyWord != nil {
+                        chip("Raw/Proxy", "{proxy}")
+                            .help("The raw name for full-resolution clips, the proxy name for proxies (A2_0002S03 next to A2_0002)")
+                    }
                 }
                 if !forClips {
                     HStack(spacing: 6) {
@@ -279,7 +286,11 @@ struct SchemeEditor: View {
 
     private var example: String {
         if forClips {
-            return "GX010001.MP4  →  " + scheme.clipName(values, extension: "MP4")
+            var proxy = values
+            (proxy.name, proxy.proxy) = (values.name + "S03", proxyWord ?? "")
+            let proxied = proxyWord != nil && scheme.uses("proxy")
+            return (proxied ? "GX010001.MP4     →  " : "GX010001.MP4  →  ") + scheme.clipName(values, extension: "MP4")
+                + (proxied ? "\nGX010001S03.MP4  →  " + scheme.clipName(proxy, extension: "MP4") : "")
         }
         var reel = values
         (reel.labroll, reel.cam, reel.letter, reel.type) = ("D902", "", "D", "")
@@ -292,6 +303,9 @@ struct SchemeEditor: View {
         var result = scheme.unknownTokens.map { "\($0) is not a token, kept as typed." }
         if forClips && !["clip", "name", "random"].contains(where: scheme.uses) {
             result.append("Without Clip #, Original name or Random, the clips of a card get the same name.")
+        }
+        if forClips, proxyWord != nil, !["proxy", "name", "random"].contains(where: scheme.uses) {
+            result.append("Without Raw/Proxy, Original name or Random, a proxy gets the same name as its clip.")
         }
         if !forClips {
             let full = CardScan.cleanName(scheme.render(values), maxLength: .max)
@@ -309,6 +323,7 @@ extension LabrollStore {
     var exampleValues: NameScheme.Values {
         let cam = camID.trimmingCharacters(in: .whitespaces)
         return .init(labroll: nextLabroll, clip: 1, date: Date(), cam: cam.isEmpty ? "GOPRO" : cam,
-                     name: "GX010001", random: "RQWZ8NKT", type: "FX6", letter: "A")
+                     name: "GX010001", random: "RQWZ8NKT", type: "FX6", letter: "A",
+                     proxy: detectProxies ? rawWord : "")
     }
 }
